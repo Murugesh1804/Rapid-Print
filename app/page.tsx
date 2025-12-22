@@ -9,19 +9,32 @@ import { Label } from "@/components/ui/label"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Slider } from "@/components/ui/slider"
-import { Textarea } from "@/components/ui/textarea"
-import { Download, Upload, FileText, ImageIcon } from "lucide-react"
+import { Download, Upload, FileText, ImageIcon, GripVertical, Plus, Trash2, Info } from "lucide-react"
 import JSZip from "jszip"
+import * as XLSX from "xlsx"
+
+type FieldConfig = {
+  id: string
+  columnName: string
+  x: number
+  y: number
+  fontSize: number
+  fontFamily: string
+  color: string
+  enabled: boolean
+}
+
+type ParticipantData = Record<string, string>
 
 export default function CertificateGenerator() {
   const [templateImage, setTemplateImage] = useState<string | null>("/images/image.png")
-  const [names, setNames] = useState<string[]>([])
-  const [currentNameIndex, setCurrentNameIndex] = useState(0)
-  const [fontFamily, setFontFamily] = useState("Playfair Display")
-  const [fontSize, setFontSize] = useState(72)
-  const [textColor, setTextColor] = useState("#1a1a1a")
-  const [yPosition, setYPosition] = useState(580)
+  const [participants, setParticipants] = useState<ParticipantData[]>([])
+  const [columns, setColumns] = useState<string[]>([])
+  const [currentParticipantIndex, setCurrentParticipantIndex] = useState(0)
+  const [fieldConfigs, setFieldConfigs] = useState<FieldConfig[]>([])
   const [isGenerating, setIsGenerating] = useState(false)
+  const [draggingFieldId, setDraggingFieldId] = useState<string | null>(null)
+  const [dragOffset, setDragOffset] = useState({ x: 0, y: 0 })
 
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const previewCanvasRef = useRef<HTMLCanvasElement>(null)
@@ -47,7 +60,6 @@ export default function CertificateGenerator() {
     document.head.appendChild(link)
   }, [])
 
-  // Draw certificate preview
   useEffect(() => {
     if (!previewCanvasRef.current || !templateImage) return
 
@@ -64,20 +76,34 @@ export default function CertificateGenerator() {
       // Draw template
       ctx.drawImage(img, 0, 0)
 
-      // Draw name if available
-      if (names.length > 0) {
-        const name = names[currentNameIndex]
-        ctx.font = `${fontSize}px "${fontFamily}"`
-        ctx.fillStyle = textColor
-        ctx.textAlign = "center"
-        ctx.textBaseline = "middle"
+      if (participants.length > 0) {
+        const participant = participants[currentParticipantIndex]
 
-        // Center horizontally, custom Y position
-        ctx.fillText(name, canvas.width / 2, yPosition)
+        fieldConfigs.forEach((field) => {
+          if (!field.enabled) return
+
+          const text = String(participant[field.columnName] || "")
+          ctx.font = `${field.fontSize}px "${field.fontFamily}"`
+          ctx.fillStyle = field.color
+          ctx.textAlign = "center"
+          ctx.textBaseline = "middle"
+
+          // Check if text contains \n for double line
+          if (text.includes("\\n")) {
+            const lines = text.split("\\n")
+            const lineHeight = field.fontSize * 1.2
+            lines.forEach((line, index) => {
+              const yOffset = (index - (lines.length - 1) / 2) * lineHeight
+              ctx.fillText(line, field.x, field.y + yOffset)
+            })
+          } else {
+            ctx.fillText(text, field.x, field.y)
+          }
+        })
       }
     }
     img.src = templateImage
-  }, [templateImage, names, currentNameIndex, fontFamily, fontSize, textColor, yPosition])
+  }, [templateImage, participants, currentParticipantIndex, fieldConfigs])
 
   const handleTemplateUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0]
@@ -90,27 +116,123 @@ export default function CertificateGenerator() {
     }
   }
 
-  const handleNamesUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleDataUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0]
-    if (file) {
-      const reader = new FileReader()
-      reader.onload = (event) => {
-        const text = event.target?.result as string
-        const nameList = text.split("\n").filter((name) => name.trim() !== "")
-        setNames(nameList)
-        setCurrentNameIndex(0)
+    if (!file) return
+
+    const reader = new FileReader()
+    reader.onload = (event) => {
+      const data = event.target?.result
+      const workbook = XLSX.read(data, { type: "binary" })
+      const sheetName = workbook.SheetNames[0]
+      const worksheet = workbook.Sheets[sheetName]
+      const jsonData = XLSX.utils.sheet_to_json(worksheet) as ParticipantData[]
+
+      if (jsonData.length > 0) {
+        const cols = Object.keys(jsonData[0])
+        setColumns(cols)
+        setParticipants(jsonData)
+        setCurrentParticipantIndex(0)
+
+        // Create default field configs for each column
+        const defaultFields: FieldConfig[] = cols.map((col, index) => ({
+          id: `field-${index}`,
+          columnName: col,
+          x: 512, // Center of typical certificate
+          y: 400 + index * 100, // Stack vertically with 100px spacing
+          fontSize: 48,
+          fontFamily: "Playfair Display",
+          color: "#1a1a1a",
+          enabled: true,
+        }))
+        setFieldConfigs(defaultFields)
       }
-      reader.readAsText(file)
+    }
+    reader.readAsBinaryString(file)
+  }
+
+  const updateFieldConfig = (id: string, updates: Partial<FieldConfig>) => {
+    setFieldConfigs((prev) => prev.map((field) => (field.id === id ? { ...field, ...updates } : field)))
+  }
+
+  const addField = () => {
+    if (columns.length === 0) return
+
+    const newField: FieldConfig = {
+      id: `field-${Date.now()}`,
+      columnName: columns[0],
+      x: 512,
+      y: 400,
+      fontSize: 48,
+      fontFamily: "Playfair Display",
+      color: "#1a1a1a",
+      enabled: true,
+    }
+    setFieldConfigs([...fieldConfigs, newField])
+  }
+
+  const removeField = (id: string) => {
+    setFieldConfigs((prev) => prev.filter((field) => field.id !== id))
+  }
+
+  const handleCanvasMouseDown = (e: React.MouseEvent<HTMLCanvasElement>) => {
+    if (!previewCanvasRef.current) return
+
+    const canvas = previewCanvasRef.current
+    const rect = canvas.getBoundingClientRect()
+    const scaleX = canvas.width / rect.width
+    const scaleY = canvas.height / rect.height
+    const mouseX = (e.clientX - rect.left) * scaleX
+    const mouseY = (e.clientY - rect.top) * scaleY
+
+    // Find which field was clicked
+    for (const field of fieldConfigs) {
+      if (!field.enabled) continue
+
+      const ctx = canvas.getContext("2d")
+      if (!ctx) continue
+
+      ctx.font = `${field.fontSize}px "${field.fontFamily}"`
+      const text = participants[currentParticipantIndex]?.[field.columnName] || ""
+      const metrics = ctx.measureText(text)
+      const textWidth = metrics.width
+      const textHeight = field.fontSize
+
+      // Check if click is within text bounds
+      if (
+        mouseX >= field.x - textWidth / 2 &&
+        mouseX <= field.x + textWidth / 2 &&
+        mouseY >= field.y - textHeight / 2 &&
+        mouseY <= field.y + textHeight / 2
+      ) {
+        setDraggingFieldId(field.id)
+        setDragOffset({ x: mouseX - field.x, y: mouseY - field.y })
+        break
+      }
     }
   }
 
-  const handleNamesTextChange = (text: string) => {
-    const nameList = text.split("\n").filter((name) => name.trim() !== "")
-    setNames(nameList)
-    setCurrentNameIndex(0)
+  const handleCanvasMouseMove = (e: React.MouseEvent<HTMLCanvasElement>) => {
+    if (!draggingFieldId || !previewCanvasRef.current) return
+
+    const canvas = previewCanvasRef.current
+    const rect = canvas.getBoundingClientRect()
+    const scaleX = canvas.width / rect.width
+    const scaleY = canvas.height / rect.height
+    const mouseX = (e.clientX - rect.left) * scaleX
+    const mouseY = (e.clientY - rect.top) * scaleY
+
+    updateFieldConfig(draggingFieldId, {
+      x: mouseX - dragOffset.x,
+      y: mouseY - dragOffset.y,
+    })
   }
 
-  const generateCertificate = (name: string): Promise<Blob> => {
+  const handleCanvasMouseUp = () => {
+    setDraggingFieldId(null)
+  }
+
+  const generateCertificate = (participant: ParticipantData): Promise<Blob> => {
     return new Promise((resolve) => {
       if (!canvasRef.current || !templateImage) return
 
@@ -127,12 +249,27 @@ export default function CertificateGenerator() {
         // Draw template
         ctx.drawImage(img, 0, 0)
 
-        // Draw name
-        ctx.font = `${fontSize}px "${fontFamily}"`
-        ctx.fillStyle = textColor
-        ctx.textAlign = "center"
-        ctx.textBaseline = "middle"
-        ctx.fillText(name, canvas.width / 2, yPosition)
+        fieldConfigs.forEach((field) => {
+          if (!field.enabled) return
+
+          const text = String(participant[field.columnName] || "")
+          ctx.font = `${field.fontSize}px "${field.fontFamily}"`
+          ctx.fillStyle = field.color
+          ctx.textAlign = "center"
+          ctx.textBaseline = "middle"
+
+          // Handle double line
+          if (text.includes("\\n")) {
+            const lines = text.split("\\n")
+            const lineHeight = field.fontSize * 1.2
+            lines.forEach((line, index) => {
+              const yOffset = (index - (lines.length - 1) / 2) * lineHeight
+              ctx.fillText(line, field.x, field.y + yOffset)
+            })
+          } else {
+            ctx.fillText(text, field.x, field.y)
+          }
+        })
 
         canvas.toBlob((blob) => {
           if (blob) resolve(blob)
@@ -143,14 +280,14 @@ export default function CertificateGenerator() {
   }
 
   const handleGenerateAll = async () => {
-    if (names.length === 0 || !templateImage) return
+    if (participants.length === 0 || !templateImage) return
 
     setIsGenerating(true)
     const zip = new JSZip()
 
-    for (const name of names) {
-      const blob = await generateCertificate(name)
-      const fileName = `certificate_${name.replace(/\s+/g, "_")}.png`
+    for (const participant of participants) {
+      const blob = await generateCertificate(participant)
+      const fileName = `certificate_${participant[columns[0]]?.replace(/\s+/g, "_") || Date.now()}.png`
       zip.file(fileName, blob)
     }
 
@@ -164,12 +301,19 @@ export default function CertificateGenerator() {
   }
 
   const handleDownloadSingle = async () => {
-    if (names.length === 0 || !templateImage) return
+    if (participants.length === 0 || !templateImage) return
 
-    const blob = await generateCertificate(names[currentNameIndex])
+    const blob = await generateCertificate(participants[currentParticipantIndex])
     const link = document.createElement("a")
     link.href = URL.createObjectURL(blob)
-    link.download = `certificate_${names[currentNameIndex].replace(/\s+/g, "_")}.png`
+    link.download = `certificate_${participants[currentParticipantIndex][columns[0]]?.replace(/\s+/g, "_") || Date.now()}.png`
+    link.click()
+  }
+
+  const downloadSampleCSV = () => {
+    const link = document.createElement("a")
+    link.href = "/sample-data.csv"
+    link.download = "sample-certificate-data.csv"
     link.click()
   }
 
@@ -179,7 +323,7 @@ export default function CertificateGenerator() {
         <div className="mb-8 text-center">
           <h1 className="text-4xl font-bold text-foreground mb-2 text-balance">Rapid Print</h1>
           <p className="text-muted-foreground text-pretty">
-            Create beautiful certificates in bulk with custom fonts, colors, and positioning
+            Create beautiful certificates with multiple fields from CSV/Excel data
           </p>
         </div>
 
@@ -215,108 +359,186 @@ export default function CertificateGenerator() {
               <CardHeader>
                 <CardTitle className="flex items-center gap-2">
                   <FileText className="w-5 h-5" />
-                  Participant Names
+                  Participant Data
                 </CardTitle>
-                <CardDescription>Upload a text file or paste names (one per line)</CardDescription>
+                <CardDescription>Upload CSV or Excel file with columns: name, college, title, etc.</CardDescription>
               </CardHeader>
               <CardContent className="space-y-4">
+                <div className="bg-blue-50 dark:bg-blue-950 border border-blue-200 dark:border-blue-800 rounded-lg p-3">
+                  <div className="flex items-start gap-2">
+                    <Info className="w-4 h-4 text-blue-600 dark:text-blue-400 mt-0.5 flex-shrink-0" />
+                    <div className="text-sm text-blue-900 dark:text-blue-100">
+                      <p className="font-medium mb-1">Tips for multi-line text:</p>
+                      <p className="text-blue-700 dark:text-blue-300">
+                        Use <code className="bg-blue-100 dark:bg-blue-900 px-1 rounded">\n</code> in your CSV cells to
+                        create double lines
+                      </p>
+                      <Button
+                        onClick={downloadSampleCSV}
+                        variant="link"
+                        className="h-auto p-0 mt-1 text-blue-600 dark:text-blue-400"
+                      >
+                        Download sample CSV template
+                      </Button>
+                    </div>
+                  </div>
+                </div>
                 <div>
-                  <Input id="names-file" type="file" accept=".txt" onChange={handleNamesUpload} />
+                  <Input id="data-file" type="file" accept=".csv,.xlsx,.xls" onChange={handleDataUpload} />
                 </div>
-                <div className="relative">
-                  <div className="absolute inset-0 flex items-center">
-                    <span className="w-full border-t border-border" />
+                {participants.length > 0 && (
+                  <div className="text-sm space-y-1">
+                    <p className="text-muted-foreground">
+                      {participants.length} participant{participants.length !== 1 ? "s" : ""} loaded
+                    </p>
+                    <p className="text-muted-foreground">
+                      Columns: <span className="font-medium">{columns.join(", ")}</span>
+                    </p>
                   </div>
-                  <div className="relative flex justify-center text-xs uppercase">
-                    <span className="bg-card px-2 text-muted-foreground">Or</span>
-                  </div>
-                </div>
-                <Textarea
-                  placeholder="John Doe&#10;Jane Smith&#10;Alex Johnson"
-                  rows={5}
-                  onChange={(e) => handleNamesTextChange(e.target.value)}
-                  className="font-mono"
-                />
-                {names.length > 0 && (
-                  <p className="text-sm text-muted-foreground">
-                    {names.length} name{names.length !== 1 ? "s" : ""} loaded
-                  </p>
                 )}
               </CardContent>
             </Card>
 
-            <Card>
-              <CardHeader>
-                <CardTitle>Text Customization</CardTitle>
-                <CardDescription>Customize the appearance of names on certificates</CardDescription>
-              </CardHeader>
-              <CardContent className="space-y-6">
-                <div className="space-y-2">
-                  <Label htmlFor="font-family">Font Family</Label>
-                  <Select value={fontFamily} onValueChange={setFontFamily}>
-                    <SelectTrigger id="font-family">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {fontFamilies.map((font) => (
-                        <SelectItem key={font} value={font} style={{ fontFamily: font }}>
-                          {font}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </div>
-
-                <div className="space-y-2">
+            {fieldConfigs.length > 0 && (
+              <Card>
+                <CardHeader>
                   <div className="flex items-center justify-between">
-                    <Label htmlFor="font-size">Font Size</Label>
-                    <span className="text-sm text-muted-foreground">{fontSize}px</span>
+                    <div>
+                      <CardTitle>Field Configuration</CardTitle>
+                      <CardDescription>Drag fields in preview or use sliders to adjust position</CardDescription>
+                    </div>
+                    <Button onClick={addField} size="sm" variant="outline">
+                      <Plus className="w-4 h-4 mr-1" />
+                      Add Field
+                    </Button>
                   </div>
-                  <Slider
-                    id="font-size"
-                    min={24}
-                    max={150}
-                    step={2}
-                    value={[fontSize]}
-                    onValueChange={(value) => setFontSize(value[0])}
-                  />
-                </div>
+                </CardHeader>
+                <CardContent className="space-y-4 max-h-[600px] overflow-y-auto">
+                  {fieldConfigs.map((field) => (
+                    <div
+                      key={field.id}
+                      className="border border-border rounded-lg p-4 space-y-3 hover:border-primary transition-colors"
+                    >
+                      <div className="flex items-center justify-between">
+                        <div className="flex items-center gap-2">
+                          <GripVertical className="w-4 h-4 text-muted-foreground" />
+                          <Label className="font-semibold">{field.columnName}</Label>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <Input
+                            type="checkbox"
+                            checked={field.enabled}
+                            onChange={(e) => updateFieldConfig(field.id, { enabled: e.target.checked })}
+                            className="w-4 h-4"
+                          />
+                          <Button
+                            onClick={() => removeField(field.id)}
+                            size="sm"
+                            variant="ghost"
+                            className="h-8 w-8 p-0"
+                          >
+                            <Trash2 className="w-4 h-4 text-destructive" />
+                          </Button>
+                        </div>
+                      </div>
 
-                <div className="space-y-2">
-                  <div className="flex items-center justify-between">
-                    <Label htmlFor="y-position">Vertical Position (Y)</Label>
-                    <span className="text-sm text-muted-foreground">{yPosition}px</span>
-                  </div>
-                  <Slider
-                    id="y-position"
-                    min={100}
-                    max={1000}
-                    step={10}
-                    value={[yPosition]}
-                    onValueChange={(value) => setYPosition(value[0])}
-                  />
-                </div>
+                      <div className="grid grid-cols-2 gap-3">
+                        <div className="space-y-1">
+                          <Label className="text-xs">Column</Label>
+                          <Select
+                            value={field.columnName}
+                            onValueChange={(value) => updateFieldConfig(field.id, { columnName: value })}
+                          >
+                            <SelectTrigger className="h-8 text-sm">
+                              <SelectValue />
+                            </SelectTrigger>
+                            <SelectContent>
+                              {columns.map((col) => (
+                                <SelectItem key={col} value={col}>
+                                  {col}
+                                </SelectItem>
+                              ))}
+                            </SelectContent>
+                          </Select>
+                        </div>
 
-                <div className="space-y-2">
-                  <Label htmlFor="text-color">Text Color</Label>
-                  <div className="flex gap-2">
-                    <Input
-                      id="text-color"
-                      type="color"
-                      value={textColor}
-                      onChange={(e) => setTextColor(e.target.value)}
-                      className="w-20 h-10 cursor-pointer"
-                    />
-                    <Input
-                      type="text"
-                      value={textColor}
-                      onChange={(e) => setTextColor(e.target.value)}
-                      className="flex-1"
-                    />
-                  </div>
-                </div>
-              </CardContent>
-            </Card>
+                        <div className="space-y-1">
+                          <Label className="text-xs">Font</Label>
+                          <Select
+                            value={field.fontFamily}
+                            onValueChange={(value) => updateFieldConfig(field.id, { fontFamily: value })}
+                          >
+                            <SelectTrigger className="h-8 text-sm">
+                              <SelectValue />
+                            </SelectTrigger>
+                            <SelectContent>
+                              {fontFamilies.map((font) => (
+                                <SelectItem key={font} value={font} style={{ fontFamily: font }}>
+                                  {font}
+                                </SelectItem>
+                              ))}
+                            </SelectContent>
+                          </Select>
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-3 gap-3">
+                        <div className="space-y-1">
+                          <Label className="text-xs">X: {field.x}px</Label>
+                          <Slider
+                            min={0}
+                            max={1024}
+                            step={5}
+                            value={[field.x]}
+                            onValueChange={(value) => updateFieldConfig(field.id, { x: value[0] })}
+                          />
+                        </div>
+
+                        <div className="space-y-1">
+                          <Label className="text-xs">Y: {field.y}px</Label>
+                          <Slider
+                            min={0}
+                            max={1024}
+                            step={5}
+                            value={[field.y]}
+                            onValueChange={(value) => updateFieldConfig(field.id, { y: value[0] })}
+                          />
+                        </div>
+
+                        <div className="space-y-1">
+                          <Label className="text-xs">Size: {field.fontSize}px</Label>
+                          <Slider
+                            min={16}
+                            max={120}
+                            step={2}
+                            value={[field.fontSize]}
+                            onValueChange={(value) => updateFieldConfig(field.id, { fontSize: value[0] })}
+                          />
+                        </div>
+                      </div>
+
+                      <div className="space-y-1">
+                        <Label className="text-xs">Color</Label>
+                        <div className="flex gap-2">
+                          <Input
+                            type="color"
+                            value={field.color}
+                            onChange={(e) => updateFieldConfig(field.id, { color: e.target.value })}
+                            className="w-16 h-8 cursor-pointer"
+                          />
+                          <Input
+                            type="text"
+                            value={field.color}
+                            onChange={(e) => updateFieldConfig(field.id, { color: e.target.value })}
+                            className="flex-1 h-8 text-sm"
+                          />
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </CardContent>
+              </Card>
+            )}
 
             <Card>
               <CardHeader>
@@ -325,14 +547,14 @@ export default function CertificateGenerator() {
               <CardContent className="space-y-3">
                 <Button
                   onClick={handleGenerateAll}
-                  disabled={names.length === 0 || !templateImage || isGenerating}
+                  disabled={participants.length === 0 || !templateImage || isGenerating}
                   className="w-full"
                   size="lg"
                 >
                   <Download className="w-4 h-4 mr-2" />
-                  {isGenerating ? "Generating..." : `Generate All (${names.length})`}
+                  {isGenerating ? "Generating..." : `Generate All (${participants.length})`}
                 </Button>
-                {names.length > 0 && (
+                {participants.length > 0 && (
                   <Button
                     onClick={handleDownloadSingle}
                     disabled={!templateImage}
@@ -352,39 +574,55 @@ export default function CertificateGenerator() {
               <CardHeader>
                 <CardTitle>Certificate Preview</CardTitle>
                 <CardDescription>
-                  {names.length > 0 ? (
+                  {participants.length > 0 ? (
                     <div className="flex items-center justify-between">
-                      <span>
-                        Preview for: <strong>{names[currentNameIndex]}</strong>
+                      <span className="text-sm">
+                        Preview {currentParticipantIndex + 1} of {participants.length}
                       </span>
                       <div className="flex gap-2">
                         <Button
                           size="sm"
                           variant="ghost"
-                          onClick={() => setCurrentNameIndex(Math.max(0, currentNameIndex - 1))}
-                          disabled={currentNameIndex === 0}
+                          onClick={() => setCurrentParticipantIndex(Math.max(0, currentParticipantIndex - 1))}
+                          disabled={currentParticipantIndex === 0}
                         >
                           Previous
                         </Button>
                         <Button
                           size="sm"
                           variant="ghost"
-                          onClick={() => setCurrentNameIndex(Math.min(names.length - 1, currentNameIndex + 1))}
-                          disabled={currentNameIndex === names.length - 1}
+                          onClick={() =>
+                            setCurrentParticipantIndex(Math.min(participants.length - 1, currentParticipantIndex + 1))
+                          }
+                          disabled={currentParticipantIndex === participants.length - 1}
                         >
                           Next
                         </Button>
                       </div>
                     </div>
                   ) : (
-                    "Upload a template and add names to see preview"
+                    "Upload template and data to see preview"
                   )}
                 </CardDescription>
               </CardHeader>
               <CardContent>
-                <div className="bg-muted rounded-lg overflow-hidden">
+                <div className="bg-muted rounded-lg overflow-hidden relative">
                   {templateImage ? (
-                    <canvas ref={previewCanvasRef} className="w-full h-auto" />
+                    <>
+                      <canvas
+                        ref={previewCanvasRef}
+                        className="w-full h-auto cursor-move"
+                        onMouseDown={handleCanvasMouseDown}
+                        onMouseMove={handleCanvasMouseMove}
+                        onMouseUp={handleCanvasMouseUp}
+                        onMouseLeave={handleCanvasMouseUp}
+                      />
+                      {participants.length > 0 && (
+                        <div className="absolute top-2 right-2 bg-background/80 backdrop-blur-sm px-2 py-1 rounded text-xs text-muted-foreground">
+                          Click and drag text to reposition
+                        </div>
+                      )}
+                    </>
                   ) : (
                     <div className="aspect-[4/3] flex items-center justify-center text-muted-foreground">
                       <div className="text-center">
@@ -394,6 +632,19 @@ export default function CertificateGenerator() {
                     </div>
                   )}
                 </div>
+                {participants.length > 0 && (
+                  <div className="mt-4 p-3 bg-muted rounded-lg">
+                    <p className="text-xs font-semibold mb-2">Current Data:</p>
+                    <div className="space-y-1 text-xs">
+                      {Object.entries(participants[currentParticipantIndex]).map(([key, value]) => (
+                        <div key={key} className="flex gap-2">
+                          <span className="font-medium">{key}:</span>
+                          <span className="text-muted-foreground">{value}</span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
               </CardContent>
             </Card>
           </div>
